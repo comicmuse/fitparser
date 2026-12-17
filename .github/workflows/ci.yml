@@ -12,6 +12,10 @@ env:
   # plugin builds native code with it). Cached alongside the NDK; if AGP's
   # default ever changes, the cache just misses and Gradle downloads it.
   ANDROID_CMAKE_VERSION: '3.22.1'
+  # Pinned so a new Flutter stable release can't break CI unannounced (3.50
+  # raised the minimum Android Gradle Plugin and deprecated material.dart).
+  # Bump deliberately, together with any fixes the new release needs.
+  FLUTTER_VERSION: '3.50.3'
 
 jobs:
   changes:
@@ -65,6 +69,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Install dependencies
@@ -106,6 +111,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Resolve Android NDK version
@@ -239,6 +245,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Resolve Android NDK version

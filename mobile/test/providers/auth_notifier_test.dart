@@ -10,7 +10,7 @@ import 'package:runcoach/services/notification_service_base.dart';
 import 'package:runcoach/services/secure_storage_service.dart';
 
 class _FakeStorage implements SecureStorageService {
-  _FakeStorage({String? access, this.throwOnRead = false}) : _access = access;
+  _FakeStorage({this._access, this.throwOnRead = false});
 
   String? _access;
   String? _refresh;
