@@ -219,8 +219,8 @@ class _AuthInterceptor extends Interceptor {
     this._dio,
     this._baseUrl,
     this._onAuthFailed, {
-    Dio Function(String baseUrl)? refreshDioFactory,
-  }) : _refreshDioFactory = refreshDioFactory;
+    this._refreshDioFactory,
+  });
 
   @override
   Future<void> onRequest(
