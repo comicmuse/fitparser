@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Burnt-orange banner that slides down from the top of the screen when a
 /// new analysis notification arrives while the app is in the foreground.

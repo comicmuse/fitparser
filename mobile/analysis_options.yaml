@@ -10,12 +10,6 @@
 include: package:flutter_lints/flutter.yaml
 
 analyzer:
-  errors:
-    # Flutter 3.50 deprecates package:flutter/material.dart in favour of
-    # package:material_ui. Silenced until the app is migrated, so that
-    # `flutter analyze` (which fails on infos) stays usable in CI.
-    # TODO: migrate to package:material_ui and remove this override.
-    deprecated_member_use: ignore
   exclude:
     - build/**
     - android/**

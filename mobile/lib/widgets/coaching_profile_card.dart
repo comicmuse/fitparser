@@ -1,5 +1,5 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Server-side limit for the coaching profile text (see api.py).
 const int kCoachingProfileMaxLength = 5000;
