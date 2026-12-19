@@ -167,8 +167,9 @@ CREATE TABLE IF NOT EXISTS email_codes (
     email       TEXT NOT NULL,          -- address the code was sent to
     created_at  TEXT NOT NULL,
     expires_at  TEXT NOT NULL,
-    attempts    INTEGER NOT NULL DEFAULT 0,
-    consumed_at TEXT                    -- set when used or superseded
+    attempts    INTEGER NOT NULL DEFAULT 0,  -- wrong guesses
+    consumed_at TEXT,                   -- set when used or superseded
+    requester   TEXT                    -- keyed hash of the requesting client
 );
 
 CREATE INDEX IF NOT EXISTS idx_email_codes_user ON email_codes(user_id, purpose);
@@ -228,9 +229,17 @@ class RunCoachDB:
             _add_column_if_missing(
                 conn, "users", "token_version", "INTEGER NOT NULL DEFAULT 0"
             )
+            _add_column_if_missing(conn, "email_codes", "requester", "TEXT")
+            # Only verified addresses are unique: an unverified claim must not
+            # stop the address's owner from using it (verifying it clears any
+            # other account's unverified claim).
+            conn.execute("DROP INDEX IF EXISTS idx_users_email")
             conn.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email "
-                "ON users(email) WHERE email IS NOT NULL"
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_verified_email "
+                "ON users(email) WHERE email IS NOT NULL AND email_verified_at IS NOT NULL"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_users_email_lookup ON users(email)"
             )
             # Seed site_settings with defaults
             conn.execute(
@@ -923,11 +932,23 @@ class RunCoachDB:
         with self._connect() as conn:
             return conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
-    def get_user_by_email(self, email: str) -> Optional[dict]:
-        """Get a user by (normalised, lower-case) email."""
+    def get_users_by_email(self, email: str) -> list[dict]:
+        """Users with this (normalised, lower-case) email, the verified holder
+        (there is at most one) first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM users WHERE email = ?
+                   ORDER BY email_verified_at IS NULL, id""",
+                (email,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_user_by_verified_email(self, email: str) -> Optional[dict]:
+        """The user whose verified email this is, if any."""
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM users WHERE email = ?", (email,)
+                "SELECT * FROM users WHERE email = ? AND email_verified_at IS NOT NULL",
+                (email,),
             ).fetchone()
         return dict(row) if row else None
 
@@ -941,7 +962,15 @@ class RunCoachDB:
         return [dict(r) for r in rows]
 
     def set_user_email(self, user_id: int, email: str | None, verified: bool) -> None:
+        """Set a user's email. Verifying an address takes it from any other
+        account that claimed it without verifying it."""
         with self._connect() as conn:
+            if verified and email:
+                conn.execute(
+                    """UPDATE users SET email = NULL
+                       WHERE email = ? AND id != ? AND email_verified_at IS NULL""",
+                    (email, user_id),
+                )
             conn.execute(
                 "UPDATE users SET email = ?, email_verified_at = ? WHERE id = ?",
                 (email, _now_iso() if verified else None, user_id),
@@ -973,7 +1002,8 @@ class RunCoachDB:
     # ------ email_codes ------
 
     def create_email_code(
-        self, user_id: int, purpose: str, code_hash: str, email: str, expires_at: str
+        self, user_id: int, purpose: str, code_hash: str, email: str, expires_at: str,
+        requester: str | None = None,
     ) -> int:
         """Store a new code, superseding any unused code for the same purpose."""
         now = _now_iso()
@@ -985,9 +1015,9 @@ class RunCoachDB:
             )
             cur = conn.execute(
                 """INSERT INTO email_codes
-                   (user_id, purpose, code_hash, email, created_at, expires_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (user_id, purpose, code_hash, email, now, expires_at),
+                   (user_id, purpose, code_hash, email, created_at, expires_at, requester)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, purpose, code_hash, email, now, expires_at, requester),
             )
             return cur.lastrowid
 
@@ -1002,29 +1032,55 @@ class RunCoachDB:
             ).fetchone()
         return dict(row) if row else None
 
-    def count_email_codes_since(self, user_id: int, purpose: str, since_iso: str) -> int:
+    def count_email_codes_since(
+        self, user_id: int, purpose: str, since_iso: str, requester: str | None = None
+    ) -> int:
+        """Codes issued since ``since_iso``; only those for ``requester`` if given."""
+        sql = """SELECT COUNT(*) FROM email_codes
+                 WHERE user_id = ? AND purpose = ? AND created_at >= ?"""
+        params: list = [user_id, purpose, since_iso]
+        if requester is not None:
+            sql += " AND requester = ?"
+            params.append(requester)
+        with self._connect() as conn:
+            return conn.execute(sql, params).fetchone()[0]
+
+    def count_email_code_failures_since(
+        self, user_id: int, purpose: str, since_iso: str
+    ) -> int:
+        """Wrong guesses at this user's codes issued since ``since_iso``."""
         with self._connect() as conn:
             return conn.execute(
-                """SELECT COUNT(*) FROM email_codes
+                """SELECT COALESCE(SUM(attempts), 0) FROM email_codes
                    WHERE user_id = ? AND purpose = ? AND created_at >= ?""",
                 (user_id, purpose, since_iso),
             ).fetchone()[0]
 
-    def increment_email_code_attempts(self, code_id: int) -> int:
+    def reserve_email_code_attempt(self, code_id: int, max_attempts: int) -> int | None:
+        """Atomically count a guess against an unused code. Returns the new
+        attempt count, or None if the code is used up or out of attempts."""
         with self._connect() as conn:
-            conn.execute(
-                "UPDATE email_codes SET attempts = attempts + 1 WHERE id = ?", (code_id,)
+            cur = conn.execute(
+                """UPDATE email_codes SET attempts = attempts + 1
+                   WHERE id = ? AND consumed_at IS NULL AND attempts < ?""",
+                (code_id, max_attempts),
             )
+            if cur.rowcount != 1:
+                return None
             return conn.execute(
                 "SELECT attempts FROM email_codes WHERE id = ?", (code_id,)
             ).fetchone()[0]
 
-    def consume_email_code(self, code_id: int) -> None:
+    def consume_email_code(self, code_id: int) -> bool:
+        """Use a code after a correct guess: gives back the attempt reserved
+        for it. False if it had already been used (a concurrent request)."""
         with self._connect() as conn:
-            conn.execute(
-                "UPDATE email_codes SET consumed_at = ? WHERE id = ?",
+            cur = conn.execute(
+                """UPDATE email_codes SET consumed_at = ?, attempts = attempts - 1
+                   WHERE id = ? AND consumed_at IS NULL""",
                 (_now_iso(), code_id),
             )
+            return cur.rowcount == 1
 
     def update_last_login(self, user_id: int) -> None:
         """Update user's last login timestamp."""

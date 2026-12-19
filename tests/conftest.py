@@ -69,6 +69,8 @@ def _reset_account_rate_limits():
     from runcoach import accounts
     accounts.email_request_limiter.reset()
     accounts.code_attempt_limiter.reset()
+    accounts.login_failure_ip_limiter.reset()
+    accounts.login_failure_account_limiter.reset()
     yield
 
 

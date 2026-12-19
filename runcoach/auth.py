@@ -73,6 +73,10 @@ def token_matches_user(payload: dict, user: dict) -> bool:
     return payload.get("tv", 0) == user.get("token_version", 0)
 
 
+# API endpoints a user with a temporary password can still use.
+_PASSWORD_CHANGE_ENDPOINTS = {"api.change_password", "api.get_account", "api.logout"}
+
+
 def require_auth(f: Callable) -> Callable:
     """
     Decorator to require JWT authentication for API endpoints.
@@ -111,6 +115,13 @@ def require_auth(f: Callable) -> Callable:
             return jsonify({"error": "Invalid or expired token"}), 401
         if user.get("approval_status", "approved") != "approved":
             return jsonify({"error": "Account is not approved"}), 403
+        if user.get("must_change_password") and request.endpoint not in _PASSWORD_CHANGE_ENDPOINTS:
+            # Signed in with a temporary password from an admin: nothing else
+            # works until it's changed.
+            return jsonify({
+                "error": "Choose a new password to continue.",
+                "code": "password_change_required",
+            }), 403
 
         # Add user_id to request context
         request.user_id = payload["user_id"]

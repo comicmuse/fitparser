@@ -2,8 +2,6 @@
 password reset, temporary passwords and the account page (issue #86)."""
 from __future__ import annotations
 
-import re
-
 import pytest
 from playwright.sync_api import Page
 
@@ -117,9 +115,13 @@ def test_temporary_password_forces_change(page: Page, server_url, deactivation_v
     row = page.locator("tr", has_text=deactivation_victim["username"]).first
     row.locator("button", has_text="Temp password").click()
     page.wait_for_load_state("networkidle")
-    match = re.search(r"Temporary password for '[^']+': (\S+)", page.locator(".flash").first.inner_text())
-    assert match
-    temp = match.group(1)
+    assert deactivation_victim["username"] in page.locator("#temporary-password").inner_text()
+    temp = page.locator("#temporary-password-value").inner_text().strip()
+    assert temp
+    # Shown only in the page, not kept in the session cookie
+    assert all(temp not in c["value"] for c in page.context.cookies())
+    page.click("text=Back to users")
+    page.wait_for_url(f"{server_url}/admin/users")
     _sign_out(page, server_url)
 
     _sign_in(page, server_url, deactivation_victim["username"], temp)

@@ -16,6 +16,7 @@ from flask import (
     current_app,
     flash,
     jsonify,
+    make_response,
     redirect,
     render_template,
     request,
@@ -140,8 +141,8 @@ def setup():
         error = None
         if not hmac.compare_digest(token.encode(), expected_token.encode()):
             error = "That setup code isn't right. Copy it from the server log."
-        elif not form["username"]:
-            error = "Username is required."
+        elif (error := accounts.username_error(form["username"])) is not None:
+            pass
         else:
             error = accounts.email_error(form["email"]) or accounts.password_error(password, confirm)
         if error:
@@ -157,7 +158,7 @@ def setup():
             user = db.get_user_by_id(user_id)
             _sign_in(user)
             if _mailer().enabled and accounts.send_verification_code(
-                db, _mailer(), _secret(), user, form["email"]
+                db, _mailer(), _secret(), user, form["email"], _client_ip()
             ):
                 flash("Welcome! We've sent a code to verify your email address.", "info")
                 return redirect(url_for("main.account_email_verify"))
@@ -178,7 +179,9 @@ def login():
         password = request.form.get("password", "")
         db = _db()
         user = accounts.find_user_by_login(db, username)
-        if user and verify_password(password, user["password_hash"]):
+        if accounts.login_limited(_client_ip(), user, username):
+            flash(accounts.LOGIN_RATE_LIMITED_MESSAGE)
+        elif user and verify_password(password, user["password_hash"]):
             block = accounts.login_block(user, _mailer())
             if block is LoginBlock.EMAIL_NOT_VERIFIED:
                 session.clear()
@@ -192,6 +195,7 @@ def login():
                 db.update_last_login(user["id"])
                 return redirect(_safe_next(request.form.get("next")))
         else:
+            accounts.record_login_failure(_client_ip(), user, username)
             flash("Incorrect username or password.")
     next_url = request.args.get("next", "")
     return render_template(
@@ -223,14 +227,14 @@ def register():
         }
         password = request.form.get("password", "")
         confirm = request.form.get("confirm_password", "")
-        error = None
-        if not form["username"]:
-            error = "Username is required."
+        error = accounts.username_error(form["username"])
+        if error is not None:
+            pass
         elif db.get_user_by_username(form["username"]):
             error = "Username already taken."
         else:
             error = accounts.email_error(form["email"])
-            if error is None and db.get_user_by_email(form["email"]):
+            if error is None and db.get_user_by_verified_email(form["email"]):
                 error = "An account with that email address already exists."
             if error is None:
                 error = accounts.password_error(password, confirm)
@@ -243,7 +247,9 @@ def register():
             )
             user = db.get_user_by_id(user_id)
             if _mailer().enabled:
-                accounts.send_verification_code(db, _mailer(), _secret(), user, form["email"])
+                accounts.send_verification_code(
+                    db, _mailer(), _secret(), user, form["email"], _client_ip()
+                )
                 session.clear()
                 session["pending_user_id"] = user_id
                 return redirect(url_for("main.register_verify"))
@@ -304,7 +310,7 @@ def register_resend():
     if user is None or not _mailer().enabled:
         return redirect(url_for("main.login"))
     if not accounts.email_request_limiter.allow(_client_ip()) or not accounts.send_verification_code(
-        _db(), _mailer(), _secret(), user, user["email"]
+        _db(), _mailer(), _secret(), user, user["email"], _client_ip()
     ):
         flash(_TOO_MANY_REQUESTS)
     else:
@@ -332,7 +338,7 @@ def forgot_password():
             return render_template("forgot_password.html", mail_enabled=True)
         user = accounts.find_user_by_login(_db(), identifier)
         if user is not None:
-            accounts.send_password_reset_code(_db(), _mailer(), _secret(), user)
+            accounts.send_password_reset_code(_db(), _mailer(), _secret(), user, _client_ip())
         session["reset_identifier"] = identifier
         flash(_GENERIC_RESET_MESSAGE, "info")
         return redirect(url_for("main.reset_password"))
@@ -395,7 +401,7 @@ def account_email():
     if request.method == "POST":
         email = accounts.normalize_email(request.form.get("email", ""))
         error = accounts.email_error(email)
-        other = db.get_user_by_email(email) if error is None else None
+        other = db.get_user_by_verified_email(email) if error is None else None
         if other is not None and other["id"] != user["id"]:
             error = "An account with that email address already exists."
         if error:
@@ -412,7 +418,7 @@ def account_email():
                 flash("Email address saved.", "info")
                 return redirect(url_for("main.index"))
             if not accounts.email_request_limiter.allow(_client_ip()) or not accounts.send_verification_code(
-                db, _mailer(), _secret(), user, email
+                db, _mailer(), _secret(), user, email, _client_ip()
             ):
                 flash(_TOO_MANY_REQUESTS)
                 return redirect(url_for("main.account"))
@@ -437,7 +443,7 @@ def account_email_verify():
                 db, _secret(), user["id"], PURPOSE_VERIFY_EMAIL, request.form.get("code", "")
             )
             if result is CodeResult.OK:
-                other = db.get_user_by_email(row["email"])
+                other = db.get_user_by_verified_email(row["email"])
                 if other is not None and other["id"] != user["id"]:
                     flash("An account with that email address already exists.")
                     return redirect(url_for("main.account_email"))
@@ -461,7 +467,7 @@ def account_email_resend():
         flash("Your email address is already verified.", "info")
         return redirect(url_for("main.account"))
     if not accounts.email_request_limiter.allow(_client_ip()) or not accounts.send_verification_code(
-        db, _mailer(), _secret(), user, email
+        db, _mailer(), _secret(), user, email, _client_ip()
     ):
         flash(_TOO_MANY_REQUESTS)
         return redirect(url_for("main.account"))
@@ -532,14 +538,17 @@ def admin_temporary_password(uid):
         flash("Use Account → Change password for your own account.")
         return redirect(url_for("main.admin_users"))
     user = _admin_target(uid)
-    if user is not None:
-        temp = accounts.generate_temporary_password()
-        accounts.set_password(_db(), uid, temp, must_change=True)
-        flash(
-            f"Temporary password for '{user['username']}': {temp} — share it with them "
-            "privately. They'll be asked to choose a new password when they sign in."
-        )
-    return redirect(url_for("main.admin_users"))
+    if user is None:
+        return redirect(url_for("main.admin_users"))
+    temp = accounts.generate_temporary_password()
+    accounts.set_password(_db(), uid, temp, must_change=True)
+    # Shown in this response only: a flash message would put the password in
+    # the (signed, not encrypted) session cookie.
+    resp = make_response(render_template(
+        "admin_temporary_password.html", target=user, temporary_password=temp
+    ))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @bp.route("/admin/users/<int:uid>/verify-email", methods=["POST"])
@@ -547,6 +556,10 @@ def admin_temporary_password(uid):
 def admin_verify_email(uid):
     user = _admin_target(uid)
     if user is not None and user.get("email") and not user.get("email_verified_at"):
-        _db().set_user_email(uid, user["email"], verified=True)
-        flash(f"Marked {user['email']} as verified.")
+        holder = _db().get_user_by_verified_email(user["email"])
+        if holder is not None and holder["id"] != uid:
+            flash(f"Another account has already verified {user['email']}.")
+        else:
+            _db().set_user_email(uid, user["email"], verified=True)
+            flash(f"Marked {user['email']} as verified.")
     return redirect(url_for("main.admin_users"))

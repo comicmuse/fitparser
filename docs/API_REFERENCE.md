@@ -43,10 +43,20 @@ Content-Type: application/json
 
 # Error 401: {"error": "Invalid credentials"}
 # Error 403: {"error": "...", "code": "account_deactivated" | "email_not_verified" | "pending_approval"}
+# Error 429: {"code": "rate_limited"}   (too many failed sign-ins from this client or for this account)
 ```
+
+`username` may be an email address: it finds the account that verified that
+address (or the only account that added it without verifying). Usernames
+can't contain `@`.
 
 Tokens carry the account's token version: changing or resetting the password
 makes every earlier access and refresh token invalid (401).
+
+While `must_change_password` is true (an admin set a temporary password),
+every endpoint that needs a token answers
+`403 {"error": "...", "code": "password_change_required"}`, except
+change-password, `GET /account` and logout.
 
 ### Refresh Token
 ```bash
@@ -91,6 +101,8 @@ Authorization: Bearer <access_token>
 ### Forgot password
 Emails a 6-digit reset code (valid 15 minutes) if the account has a verified
 email address. The response is the same whether or not the account exists.
+Each code allows 5 wrong guesses, and an account accepts 20 wrong codes a day
+(after that, `too_many_attempts_today` until the next day).
 ```bash
 POST /api/v1/auth/forgot-password
 {"identifier": "username or email"}
@@ -110,7 +122,7 @@ POST /api/v1/auth/reset-password
 # Response 200
 {"message": "Password changed. Sign in with your new password."}
 
-# Error 400: {"error": "...", "code": "invalid_code" | "expired_code" | "too_many_attempts" | "invalid_password"}
+# Error 400: {"error": "...", "code": "invalid_code" | "expired_code" | "too_many_attempts" | "too_many_attempts_today" | "invalid_password"}
 # Error 429: {"code": "rate_limited"}
 ```
 
@@ -137,7 +149,7 @@ Authorization: Bearer <access_token>
 # Response 200
 {"verification_sent": true}   # false when the server has no email set up
 
-# Error 400: {"code": "invalid_email"}   (invalid, or used by another account)
+# Error 400: {"code": "invalid_email"}   (invalid, or verified by another account)
 # Error 429: {"code": "rate_limited"}
 ```
 
@@ -148,7 +160,7 @@ Authorization: Bearer <access_token>
 {"code": "123456"}
 
 # Response 200: the account, as GET /account
-# Error 400: {"code": "invalid_code" | "expired_code" | "too_many_attempts" | "invalid_email"}
+# Error 400: {"code": "invalid_code" | "expired_code" | "too_many_attempts" | "too_many_attempts_today" | "invalid_email"}
 ```
 
 ## Runs

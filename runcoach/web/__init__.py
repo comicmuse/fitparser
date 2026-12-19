@@ -38,7 +38,11 @@ def create_app(config: Config | None = None) -> Flask:
     _log_setup_token(db)
 
     app = Flask(__name__)
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+    hops = config.trusted_proxy_hops
+    if hops:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops, x_prefix=hops
+        )
     app.secret_key = config.secret_key
     app.config["SECRET_KEY"] = config.secret_key  # For JWT
     app.config["RUNCOACH_CONFIG"] = config  # For API blueprint

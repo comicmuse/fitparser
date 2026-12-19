@@ -29,6 +29,7 @@ from runcoach.weather import fetch_forecast, score_forecast
 
 import json as _json
 
+from runcoach import accounts
 from runcoach.analyzer import analyze_and_write, build_chat_context, _dispatch_llm
 from runcoach.config import Config
 from runcoach.rate_limiter import check_and_consume
@@ -911,8 +912,11 @@ def athlete_profile_save():
         display_name = form.get("display_name", "").strip()
         new_username = form.get("username", "").strip()
         overrides.update(display_name=display_name, username=new_username)
+        current_username = (db.get_user_by_id(user_id) or {}).get("username")
         if not new_username:
             errors.append("Username cannot be empty.")
+        elif new_username != current_username and "@" in new_username:
+            errors.append(accounts.username_error(new_username))
         else:
             existing = db.get_user_by_username(new_username)
             if existing and existing["id"] != user_id:

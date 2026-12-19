@@ -168,8 +168,13 @@ def login():
         return jsonify({"error": "Missing username or password"}), 400
 
     db = get_db()
-    user = accounts.find_user_by_login(db, str(data["username"]))
+    identifier = str(data["username"])
+    user = accounts.find_user_by_login(db, identifier)
+    if accounts.login_limited(_client_ip(), user, identifier):
+        return jsonify({"error": accounts.LOGIN_RATE_LIMITED_MESSAGE,
+                        "code": "rate_limited"}), 429
     if not user or not verify_password(str(data["password"]), user["password_hash"]):
+        accounts.record_login_failure(_client_ip(), user, identifier)
         return jsonify({"error": "Invalid credentials"}), 401
     block = accounts.login_block(user, _mailer())
     if block is not None:
@@ -259,7 +264,7 @@ def forgot_password():
     user = accounts.find_user_by_login(get_db(), str(data.get("identifier", "")))
     if user is not None:
         accounts.send_password_reset_code(
-            get_db(), _mailer(), current_app.config["SECRET_KEY"], user
+            get_db(), _mailer(), current_app.config["SECRET_KEY"], user, _client_ip()
         )
     return jsonify({"message": "If that account exists and has a verified email "
                     "address, we've sent it a reset code."}), 200
@@ -302,6 +307,7 @@ _CODE_ERRORS = {
     CodeResult.INVALID: "invalid_code",
     CodeResult.EXPIRED: "expired_code",
     CodeResult.LOCKED: "too_many_attempts",
+    CodeResult.BLOCKED: "too_many_attempts_today",
 }
 
 
@@ -329,7 +335,7 @@ def set_account_email():
     error = accounts.email_error(email)
     db = get_db()
     user = db.get_user_by_id(request.user_id)
-    other = db.get_user_by_email(email) if error is None else None
+    other = db.get_user_by_verified_email(email) if error is None else None
     if other is not None and other["id"] != user["id"]:
         error = "An account with that email address already exists."
     if error:
@@ -339,7 +345,7 @@ def set_account_email():
     if not _mailer().enabled:
         return jsonify({"verification_sent": False}), 200
     if not accounts.email_request_limiter.allow(_client_ip()) or not accounts.send_verification_code(
-        db, _mailer(), current_app.config["SECRET_KEY"], user, email
+        db, _mailer(), current_app.config["SECRET_KEY"], user, email, _client_ip()
     ):
         body, status = _TOO_MANY
         return jsonify(body), status
@@ -367,7 +373,7 @@ def verify_account_email():
     if result is not CodeResult.OK:
         return jsonify({"error": accounts.CODE_RESULT_MESSAGES[result],
                         "code": _CODE_ERRORS[result]}), 400
-    other = db.get_user_by_email(row["email"])
+    other = db.get_user_by_verified_email(row["email"])
     if other is not None and other["id"] != user["id"]:
         return jsonify({"error": "An account with that email address already exists.",
                         "code": "invalid_email"}), 400
@@ -819,6 +825,8 @@ def update_athlete_profile():
         new_username = data.get("username", user["username"]).strip()
         if not new_username:
             return jsonify({"error": "Username cannot be empty"}), 400
+        if new_username != user["username"] and "@" in new_username:
+            return jsonify({"error": accounts.username_error(new_username)}), 400
         existing = db.get_user_by_username(new_username)
         if existing and existing["id"] != user_id:
             return jsonify({"error": "That username is already taken"}), 409

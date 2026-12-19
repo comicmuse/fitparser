@@ -7,6 +7,11 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+# "starttls": plain connection upgraded with STARTTLS (usually port 587);
+# "ssl": TLS from the start (usually port 465); "none": no encryption.
+SMTP_SECURITY_MODES = ("starttls", "ssl", "none")
+
+
 @dataclass
 class Config:
     openai_api_key: str = ""
@@ -39,7 +44,11 @@ class Config:
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_from: str = ""
-    smtp_security: str = "starttls"  # "starttls", "ssl" or "none"
+    smtp_security: str = "starttls"  # one of SMTP_SECURITY_MODES
+    # Reverse proxies in front of the server whose X-Forwarded-* headers are
+    # trusted (client address, scheme, host). 0 when clients connect directly:
+    # otherwise a client could pick its own address and dodge rate limits.
+    trusted_proxy_hops: int = 1
 
     @property
     def mail_enabled(self) -> bool:
@@ -121,6 +130,18 @@ class Config:
             )
             secret_key = secrets.token_hex(32)
 
+        smtp_security = os.environ.get("SMTP_SECURITY", "starttls").strip().lower()
+        if smtp_security not in SMTP_SECURITY_MODES:
+            # Refuse to start rather than fall back to sending the SMTP
+            # password and codes unencrypted.
+            raise ValueError(
+                f"SMTP_SECURITY must be one of {', '.join(SMTP_SECURITY_MODES)}; "
+                f"got {smtp_security!r}"
+            )
+        trusted_proxy_hops = int(os.environ.get("TRUSTED_PROXY_HOPS", "1"))
+        if trusted_proxy_hops < 0:
+            raise ValueError("TRUSTED_PROXY_HOPS must be 0 or more")
+
         return cls(
             openai_api_key=os.environ.get("OPENAI_API_KEY", ""),
             openai_model=os.environ.get("OPENAI_MODEL", "gpt-4o"),
@@ -150,5 +171,6 @@ class Config:
             smtp_username=os.environ.get("SMTP_USERNAME", ""),
             smtp_password=os.environ.get("SMTP_PASSWORD", ""),
             smtp_from=os.environ.get("SMTP_FROM", ""),
-            smtp_security=os.environ.get("SMTP_SECURITY", "starttls").strip().lower(),
+            smtp_security=smtp_security,
+            trusted_proxy_hops=trusted_proxy_hops,
         )

@@ -70,9 +70,10 @@ All config is via environment variables (or `.env` file):
 | `SECRET_KEY` | random | Signs sessions, API tokens and email codes; set it so they survive restarts |
 | `SMTP_HOST` | — | Outgoing mail server; leave empty to run without email |
 | `SMTP_PORT` | `587` | Mail server port |
-| `SMTP_SECURITY` | `starttls` | `starttls`, `ssl` or `none` |
+| `SMTP_SECURITY` | `starttls` | `starttls`, `ssl` or `none`; any other value stops the server from starting |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | — | Mail server login, if it needs one |
 | `SMTP_FROM` | — | Sender address for RunCoach email |
+| `TRUSTED_PROXY_HOPS` | `1` | Reverse proxies in front of RunCoach whose `X-Forwarded-*` headers are trusted; set `0` if clients connect directly, or they can fake their address and get around rate limits |
 
 ### Athlete Profile
 

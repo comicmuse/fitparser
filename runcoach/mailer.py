@@ -14,7 +14,7 @@ import ssl
 import threading
 from email.message import EmailMessage
 
-from runcoach.config import Config
+from runcoach.config import SMTP_SECURITY_MODES, Config
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,11 @@ class Mailer:
 
     def _send_now(self, to: str, subject: str, body: str) -> None:
         cfg = self._config
+        if cfg.smtp_security not in SMTP_SECURITY_MODES:
+            # Config.from_env refuses these; never fall back to plaintext.
+            log.error("Not sending email %r: unknown SMTP security %r",
+                      subject, cfg.smtp_security)
+            return
         msg = EmailMessage()
         msg["From"] = cfg.smtp_from
         msg["To"] = to

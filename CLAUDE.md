@@ -264,7 +264,8 @@ Optional integration for route maps and webhook-triggered sync:
 ## Key Configuration
 
 All config via environment variables (see `config.py`):
-- `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURITY` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM`: outgoing email for verification codes, password resets and approval notices (email features are off unless `SMTP_HOST` and `SMTP_FROM` are set)
+- `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURITY` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM`: outgoing email for verification codes, password resets and approval notices (email features are off unless `SMTP_HOST` and `SMTP_FROM` are set; an unknown `SMTP_SECURITY` stops the server from starting)
+- `TRUSTED_PROXY_HOPS`: reverse proxies whose `X-Forwarded-*` headers are trusted (default 1; set 0 when clients connect directly, since rate limits key on the client address)
 - Stryd credentials are per user, set on the Athlete Profile page and stored in the `users` table (no longer read from `.env`)
 - `OPENAI_API_KEY` / `OPENAI_MODEL`: OpenAI LLM (default model: `gpt-4o`)
 - `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL`: Claude LLM (default model: `claude-opus-4-6`)
@@ -338,9 +339,11 @@ Accounts live in the `users` table; nothing about them is read from `.env` (issu
 
 - **First run:** while there are no users, every page redirects to `/setup` and the API answers 503 with `"code": "setup_required"`. `/setup` creates the first admin and needs the one-time setup code the server logs at startup (stored in `site_settings.setup_token` until used).
 - **Registration:** new accounts have `approval_status = 'pending'`. With email configured they first verify their address with a 6-digit code; then an admin approves them (Admin → Users), or they're approved automatically if `site_settings.registration_auto_approve` is on. Without email they always need approval.
-- **Email codes** (`email_codes` table) are stored as an HMAC keyed with `SECRET_KEY`, expire after 15 minutes, allow 5 wrong attempts, and are limited per account and per IP.
+- **Email codes** (`email_codes` table) are stored as an HMAC keyed with `SECRET_KEY`, expire after 15 minutes and allow 5 wrong attempts (counted atomically before checking). Each client can request 3 codes per account per 15 minutes, and an account accepts 20 wrong codes a day in total; there are also per-IP limits.
+- **Emails:** only verified addresses are unique. Verifying an address removes it from any other account that claimed it without verifying. Sign-in with an email finds the account that verified it (or the only unverified claim). Usernames can't contain `@`.
+- **Sign-in limits:** failed sign-ins are limited per client IP and per account (web and API).
 - **Sessions:** `users.token_version` is bumped on every password change, reset or temporary password. Web sessions (`session["tv"]`) and JWTs (`"tv"` claim) carry it, so a change signs the user out everywhere else.
-- **Required steps:** a signed-in user with `must_change_password` (temporary password from an admin) or no email is redirected to `/account/password` or `/account/email` until done.
+- **Required steps:** a signed-in user with `must_change_password` (temporary password from an admin) or no email is redirected to `/account/password` or `/account/email` until done. The API answers 403 `password_change_required` to a user with `must_change_password` on everything but change-password, `GET /account` and logout.
 - **Tests:** production creates no default user. Unit tests use `seed_admin()` and `FakeMailer` from `tests/conftest.py`; E2E fixtures seed the `athlete` admin and expose the app (`e2e_app`) so tests can read emailed codes from its fake mailer.
 
 ## Athlete Profile
