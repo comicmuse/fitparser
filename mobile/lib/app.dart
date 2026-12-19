@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'providers/auth_provider.dart';
@@ -207,6 +207,12 @@ class _RunCoachAppState extends ConsumerState<RunCoachApp> {
         useMaterial3: true,
       ),
       routerConfig: router,
+      // fl_chart, flutter_map and flutter_markdown_plus still use
+      // package:flutter/material.dart; the bridge passes our ThemeData and
+      // MaterialLocalizations through to them. Remove it (and the ignore)
+      // once those packages have migrated to package:material_ui.
+      // ignore: deprecated_member_use
+      builder: (context, child) => MaterialUiCompatibilityBridge(child: child!),
     );
   }
 }
