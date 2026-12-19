@@ -30,7 +30,6 @@ from runcoach.weather import fetch_forecast, score_forecast
 import json as _json
 
 from runcoach.analyzer import analyze_and_write, build_chat_context, _dispatch_llm
-from runcoach.auth import hash_password, verify_password
 from runcoach.config import Config
 from runcoach.rate_limiter import check_and_consume
 from runcoach.parser import parse_fit_file
@@ -67,17 +66,57 @@ def _compute_power_scale_max(blocks: dict) -> int:
     return max(300, _math.ceil(max(values) * 1.15 / 50) * 50)
 
 
+# Pages a signed-in user can still reach while they must finish setting up
+# their account (change a temporary password, add an email address).
+_ACCOUNT_SETUP_ENDPOINTS = {
+    "main.account_password",
+    "main.account_email",
+    "main.account_email_verify",
+    "main.account_email_resend",
+    "main.logout",
+}
+
+
+def _session_user() -> dict | None:
+    """Return the signed-in user, or None. Clears sessions that are no longer
+    valid: user gone, deactivated, not approved, or password changed since
+    sign-in (sessions from before token versions count as version 0)."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return None
+    user = _db().get_user_by_id(user_id)
+    if (
+        not user
+        or not user.get("is_active")
+        or user.get("approval_status", "approved") != "approved"
+        or session.get("tv", 0) != user.get("token_version", 0)
+    ):
+        session.clear()
+        return None
+    return user
+
+
+def _account_setup_redirect(user: dict):
+    """Redirect a user who must change their password or add an email."""
+    if request.endpoint in _ACCOUNT_SETUP_ENDPOINTS:
+        return None
+    if user.get("must_change_password"):
+        return redirect(url_for("main.account_password"))
+    if not user.get("email"):
+        return redirect(url_for("main.account_email"))
+    return None
+
+
 def _login_required(f):
     """Redirect to login if the session is not authenticated."""
     @wraps(f)
     def decorated(*args, **kwargs):
-        user_id = session.get("user_id")
-        if not user_id:
+        user = _session_user()
+        if user is None:
             return redirect(url_for("main.login", next=request.path))
-        user = _db().get_user_by_id(user_id)
-        if not user or not user.get("is_active"):
-            session.clear()
-            return redirect(url_for("main.login", next=request.path))
+        setup_redirect = _account_setup_redirect(user)
+        if setup_redirect is not None:
+            return setup_redirect
         return f(*args, **kwargs)
     return decorated
 
@@ -86,13 +125,12 @@ def _admin_required(f):
     """Redirect non-admins away."""
     @wraps(f)
     def decorated(*args, **kwargs):
-        user_id = session.get("user_id")
-        if not user_id:
+        user = _session_user()
+        if user is None:
             return redirect(url_for("main.login", next=request.path))
-        user = _db().get_user_by_id(user_id)
-        if not user or not user.get("is_active"):
-            session.clear()
-            return redirect(url_for("main.login", next=request.path))
+        setup_redirect = _account_setup_redirect(user)
+        if setup_redirect is not None:
+            return setup_redirect
         if not user.get("is_admin"):
             flash("Admin access required.")
             return redirect(url_for("main.index"))
@@ -680,61 +718,6 @@ def upload():
         return redirect(url_for("main.index"))
 
 
-@bp.route("/login", methods=["GET", "POST"])
-def login():
-    """Session login for the web UI."""
-    if request.method == "POST":
-        username = request.form.get("username", "").strip()
-        password = request.form.get("password", "")
-        db = _db()
-        user = db.get_user_by_username(username)
-        if user and verify_password(password, user["password_hash"]):
-            if not user.get("is_active", 1):
-                flash("This account has been deactivated.")
-            else:
-                session["user_id"] = user["id"]
-                session.permanent = False
-                next_url = request.form.get("next") or url_for("main.index")
-                # Guard against open-redirect: only allow relative paths
-                if not next_url.startswith("/") or next_url.startswith("//"):
-                    next_url = url_for("main.index")
-                return redirect(next_url)
-        else:
-            flash("Incorrect username or password.")
-    next_url = request.args.get("next", "")
-    return render_template("login.html", next=next_url)
-
-
-@bp.route("/logout", methods=["POST"])
-def logout():
-    """Clear session and redirect to login."""
-    session.clear()
-    return redirect(url_for("main.login"))
-
-
-@bp.route("/register", methods=["GET", "POST"])
-def register():
-    """Self-registration for new users."""
-    if request.method == "POST":
-        db = _db()
-        username = request.form.get("username", "").strip()
-        password = request.form.get("password", "")
-        confirm = request.form.get("confirm_password", "")
-        if not username:
-            flash("Username is required.")
-        elif db.get_user_by_username(username):
-            flash("Username already taken.")
-        elif len(password) < 8:
-            flash("Password must be at least 8 characters.")
-        elif password != confirm:
-            flash("Passwords do not match.")
-        else:
-            user_id = db.create_user(username, hash_password(password))
-            session["user_id"] = user_id
-            return redirect(url_for("main.index"))
-    return render_template("register.html")
-
-
 # ---------------------------------------------------------------------------
 # Admin — user management
 # ---------------------------------------------------------------------------
@@ -829,18 +812,29 @@ def admin_set_user_limit(uid):
 @_admin_required
 def admin_settings():
     db = _db()
+    mail_enabled = current_app.config["mailer"].enabled
     if request.method == "POST":
-        enabled = "1" if request.form.get("llm_limiting_enabled") else "0"
-        raw_limit = request.form.get("llm_daily_limit_default", "").strip()
-        if raw_limit.isdigit() and int(raw_limit) > 0:
-            db.set_site_setting("llm_daily_limit_default", raw_limit)
-        db.set_site_setting("llm_limiting_enabled", enabled)
+        # Each card on the page is its own form; "section" says which one, so
+        # saving one doesn't reset the other's checkboxes.
+        if request.form.get("section") == "registration":
+            auto = "1" if request.form.get("registration_auto_approve") and mail_enabled else "0"
+            db.set_site_setting("registration_auto_approve", auto)
+        else:
+            enabled = "1" if request.form.get("llm_limiting_enabled") else "0"
+            raw_limit = request.form.get("llm_daily_limit_default", "").strip()
+            if raw_limit.isdigit() and int(raw_limit) > 0:
+                db.set_site_setting("llm_daily_limit_default", raw_limit)
+            db.set_site_setting("llm_limiting_enabled", enabled)
         flash("Settings saved.")
         return redirect(url_for("main.admin_settings"))
     return render_template(
         "admin_settings.html",
         llm_limiting_enabled=db.get_site_setting("llm_limiting_enabled", "0") == "1",
         llm_daily_limit_default=db.get_site_setting("llm_daily_limit_default", "10"),
+        mail_enabled=mail_enabled,
+        registration_auto_approve=(
+            mail_enabled and db.get_site_setting("registration_auto_approve", "0") == "1"
+        ),
     )
 
 

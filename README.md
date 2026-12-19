@@ -27,13 +27,25 @@ cp .env.example .env   # fill in credentials
 python -m runcoach.web
 ```
 
-Open http://localhost:5000
+Open http://localhost:5000. On first start there are no accounts: the server
+prints a one-time **setup code** to its log, and http://localhost:5000/setup asks
+for it to create the first admin account.
 
 ### Docker
 
 ```bash
 docker compose up -d
+docker compose logs | grep "Setup code"   # first start only
 ```
+
+Then open `/setup` and enter the code to create the first admin.
+
+### Accounts
+
+- **First admin:** created on the one-time `/setup` page (see above). There are no default users or passwords.
+- **New users** register at `/register` with a username, email and password. With email set up they verify their address with an emailed code. Accounts then wait for an admin to approve them on **Admin → Users**, unless the admin turns on automatic approval in **Admin → Settings**.
+- **Passwords:** users change theirs on the **Account** page. A forgotten password is reset with an emailed code (`/forgot-password`). Without email, an admin can give a user a temporary password from **Admin → Users**; they choose a new one at their next sign-in.
+- **Stryd login:** each user enters their own on the **Athlete Profile** page.
 
 ## Configuration
 
@@ -41,8 +53,6 @@ All config is via environment variables (or `.env` file):
 
 | Variable | Default | Description |
 |---|---|---|
-| `STRYD_EMAIL` | — | Stryd account email |
-| `STRYD_PASSWORD` | — | Stryd account password |
 | `OPENAI_API_KEY` | — | OpenAI API key (takes priority if multiple LLMs configured) |
 | `OPENAI_MODEL` | `gpt-4o` | OpenAI model to use |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key (Claude) |
@@ -57,6 +67,12 @@ All config is via environment variables (or `.env` file):
 | `TIMEZONE` | `Europe/London` | Timezone for FIT timestamp parsing |
 | `FLASK_PORT` | `5000` | Web server port |
 | `FLASK_DEBUG` | `false` | Flask debug mode |
+| `SECRET_KEY` | random | Signs sessions, API tokens and email codes; set it so they survive restarts |
+| `SMTP_HOST` | — | Outgoing mail server; leave empty to run without email |
+| `SMTP_PORT` | `587` | Mail server port |
+| `SMTP_SECURITY` | `starttls` | `starttls`, `ssl` or `none` |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | — | Mail server login, if it needs one |
+| `SMTP_FROM` | — | Sender address for RunCoach email |
 
 ### Athlete Profile
 

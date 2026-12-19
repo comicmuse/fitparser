@@ -44,4 +44,33 @@
     <button type="submit" class="btn btn-primary">Save settings</button>
   </form>
 </div>
+
+<div class="card" style="max-width:520px; margin-top:1.5rem;">
+  <h2 style="font-size:1.1rem; font-weight:600; margin-bottom:1rem;">Registration</h2>
+  <form method="POST" action="{{ url_for('main.admin_settings') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="section" value="registration">
+    <div style="margin-bottom:0.5rem; display:flex; align-items:center; gap:0.75rem;">
+      <input
+        type="checkbox"
+        id="registration_auto_approve"
+        name="registration_auto_approve"
+        {% if registration_auto_approve %}checked{% endif %}
+        {% if not mail_enabled %}disabled{% endif %}
+      >
+      <label for="registration_auto_approve" style="font-size:0.95rem;">
+        Approve new accounts automatically once their email is verified
+      </label>
+    </div>
+    <p style="font-size:0.8rem; color:var(--fg-muted); margin-bottom:1.5rem;">
+      {% if mail_enabled %}
+        When off, new accounts wait on the Users page until an admin approves them.
+      {% else %}
+        Email isn't set up on this server (no <code>SMTP_HOST</code> / <code>SMTP_FROM</code>),
+        so new accounts can't verify their email and always need an admin's approval.
+      {% endif %}
+    </p>
+    <button type="submit" class="btn btn-primary" {% if not mail_enabled %}disabled{% endif %}>Save settings</button>
+  </form>
+</div>
 {% endblock %}

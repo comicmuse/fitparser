@@ -761,7 +761,8 @@ class TestDatabaseStartup:
         "strava_refresh_token", "strava_token_expires_at", "strava_athlete_id",
         "strava_webhook_subscription_id", "display_name", "race_date",
         "race_distance", "stryd_email", "stryd_password", "is_active", "is_admin",
-        "llm_daily_limit",
+        "llm_daily_limit", "email", "email_verified_at", "approval_status",
+        "must_change_password", "token_version",
     }
 
     EXPECTED_PLANNED_WORKOUTS_COLUMNS = {

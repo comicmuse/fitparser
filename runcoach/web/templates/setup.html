@@ -1,0 +1,20 @@
+{% extends "auth_base.html" %}
+{% block title %}Set up{% endblock %}
+{% block subtitle %}Set up your server{% endblock %}
+{% block content %}
+    <p class="help">Create the first administrator account. You'll need the <strong>setup code</strong> printed in the server log when RunCoach started (look for "Setup code", e.g. with <code>docker compose logs</code>).</p>
+    <form method="post" action="{{ url_for('main.setup') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="setup_token">Setup code</label>
+      <input type="text" id="setup_token" name="setup_token" autocomplete="off" autofocus>
+      <label for="username">Username</label>
+      <input type="text" id="username" name="username" value="{{ form.username or '' }}" autocomplete="username">
+      <label for="email">Email</label>
+      <input type="email" id="email" name="email" value="{{ form.email or '' }}" autocomplete="email">
+      <label for="password">Password</label>
+      <input type="password" id="password" name="password" autocomplete="new-password" minlength="8">
+      <label for="confirm_password">Confirm password</label>
+      <input type="password" id="confirm_password" name="confirm_password" autocomplete="new-password">
+      <button type="submit">Create admin account</button>
+    </form>
+{% endblock %}

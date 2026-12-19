@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from runcoach.web import create_app
+from tests.conftest import FakeMailer, seed_admin
 from runcoach.config import Config
 from runcoach.db import RunCoachDB
 
@@ -28,6 +29,8 @@ def app(tmp_path):
 
     # Create the app but don't start the scheduler
     app = create_app(config)
+    seed_admin(app.config["db"])
+    app.config["mailer"] = FakeMailer(enabled=False)
     app.config["TESTING"] = True
     app.config["WTF_CSRF_ENABLED"] = False  # disable CSRF in tests
 
@@ -760,6 +763,8 @@ def strava_app(tmp_path):
     )
     from runcoach.web import create_app
     app = create_app(config)
+    seed_admin(app.config["db"])
+    app.config["mailer"] = FakeMailer(enabled=False)
     app.config["TESTING"] = True
     app.config["WTF_CSRF_ENABLED"] = False
 

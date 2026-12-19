@@ -4,6 +4,7 @@ Test script for RunCoach API endpoints.
 Tests authentication, runs list, run details, and push notifications.
 """
 
+import os
 import requests
 import json
 from datetime import datetime
@@ -15,7 +16,10 @@ def test_login():
     print("\n=== Testing Login ===")
     response = requests.post(
         f"{BASE_URL}/auth/login",
-        json={"username": "athlete", "password": "runcoach123"}
+        json={
+            "username": os.environ.get("RUNCOACH_API_USERNAME", "athlete"),
+            "password": os.environ["RUNCOACH_API_PASSWORD"],
+        }
     )
     print(f"Status: {response.status_code}")
     if response.status_code == 200:
