@@ -32,6 +32,19 @@ class Config:
     strava_webhook_enabled: bool = True
     ors_api_key: str = ""
     fcm_service_account_path: str = ""
+    # Outgoing email (verification codes, password resets, approval notices).
+    # Email features are switched off unless smtp_host and smtp_from are set.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_security: str = "starttls"  # "starttls", "ssl" or "none"
+
+    @property
+    def mail_enabled(self) -> bool:
+        """True when outgoing email is configured."""
+        return bool(self.smtp_host and self.smtp_from)
 
     @property
     def llm_provider(self) -> str:
@@ -132,4 +145,10 @@ class Config:
             strava_webhook_enabled=os.environ.get("STRAVA_WEBHOOK_ENABLED", "true").lower() in ("true", "1", "yes"),
             ors_api_key=os.environ.get("ORS_API_KEY", ""),
             fcm_service_account_path=os.environ.get("FCM_SERVICE_ACCOUNT_PATH", ""),
+            smtp_host=os.environ.get("SMTP_HOST", ""),
+            smtp_port=int(os.environ.get("SMTP_PORT", "587")),
+            smtp_username=os.environ.get("SMTP_USERNAME", ""),
+            smtp_password=os.environ.get("SMTP_PASSWORD", ""),
+            smtp_from=os.environ.get("SMTP_FROM", ""),
+            smtp_security=os.environ.get("SMTP_SECURITY", "starttls").strip().lower(),
         )

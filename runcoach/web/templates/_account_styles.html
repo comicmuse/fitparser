@@ -1,0 +1,18 @@
+<style>
+  .account-form { max-width: 420px; }
+  .account-form label { display:block; font-size:0.85rem; color:var(--fg-muted); margin-bottom:0.35rem; }
+  .account-form input[type="text"],
+  .account-form input[type="email"],
+  .account-form input[type="password"] {
+    width:100%; background:var(--bg); color:var(--fg); border:1px solid var(--border);
+    border-radius:6px; padding:0.5rem 0.75rem; font-size:0.95rem; box-sizing:border-box;
+    margin-bottom:1rem;
+  }
+  .account-form .code-input { letter-spacing:0.3em; font-variant-numeric:tabular-nums; max-width:12rem; }
+  .account-help { font-size:0.9rem; color:var(--fg-muted); margin-bottom:1rem; line-height:1.45; }
+  .account-row { display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap; padding:0.5rem 0; }
+  .account-row + .account-row { border-top:1px solid var(--border); }
+  .account-row .label { font-size:0.85rem; color:var(--fg-muted); }
+  button.link-button { background:none; border:none; padding:0; color:var(--accent); cursor:pointer; font-size:inherit; }
+  button.link-button:hover { text-decoration:underline; }
+</style>

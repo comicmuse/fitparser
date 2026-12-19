@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Email address — RunCoach{% endblock %}
+{% block head %}{% include "_account_styles.html" %}{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:1.5rem;">{{ "Change your email address" if user.email else "Add your email address" }}</h1>
+<div class="card" style="max-width:560px;">
+  {% if not user.email %}
+    <p class="account-help">RunCoach accounts now need an email address{% if mail_enabled %}, so you can reset your password if you forget it{% endif %}. Add yours to carry on.</p>
+  {% elif mail_enabled %}
+    <p class="account-help">We'll send a code to the new address. Your current address ({{ user.email }}) stays in place until you enter it.</p>
+  {% endif %}
+  <form method="post" action="{{ url_for('main.account_email') }}" class="account-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label for="email">Email</label>
+    <input type="email" id="email" name="email" autocomplete="email" autofocus>
+    <button type="submit" class="btn btn-primary">{{ "Send verification code" if mail_enabled else "Save" }}</button>
+    {% if user.email %}<a href="{{ url_for('main.account') }}" style="margin-left:0.75rem;font-size:0.9rem;">Cancel</a>{% endif %}
+  </form>
+</div>
+{% endblock %}

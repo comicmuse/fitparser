@@ -10,9 +10,12 @@ from zoneinfo import ZoneInfo
 from flask import Blueprint, request, jsonify, current_app
 from werkzeug.utils import secure_filename
 
+from runcoach import accounts
+from runcoach.accounts import PURPOSE_RESET_PASSWORD, PURPOSE_VERIFY_EMAIL, CodeResult
 from runcoach.auth import (
     create_access_token,
     create_refresh_token,
+    token_matches_user,
     verify_token,
     verify_password,
     require_auth,
@@ -94,47 +97,88 @@ def format_run_for_api(run: dict, include_yaml: bool = False) -> dict:
 
 # ------ Authentication ------
 
+def _mailer():
+    return current_app.config["mailer"]
+
+
+def _client_ip() -> str:
+    return request.remote_addr or "unknown"
+
+
+def _account_json(user: dict) -> dict:
+    """Account state the app needs to decide what to show after sign-in."""
+    return {
+        "user_id": user["id"],
+        "username": user["username"],
+        "email": user.get("email"),
+        "email_verified": bool(user.get("email_verified_at")),
+        "must_change_password": bool(user.get("must_change_password")),
+    }
+
+
+def _tokens_for(user: dict) -> dict:
+    secret_key = current_app.config["SECRET_KEY"]
+    tv = user.get("token_version", 0)
+    return {
+        "access_token": create_access_token(user["id"], secret_key, tv),
+        "refresh_token": create_refresh_token(user["id"], secret_key, tv),
+    }
+
+
+# Same as the web messages, but keep the API's original wording for
+# deactivated accounts.
+_BLOCK_MESSAGES = {
+    **accounts.LOGIN_BLOCK_MESSAGES,
+    accounts.LoginBlock.DEACTIVATED: "Account is deactivated",
+}
+
+_TOO_MANY = ({"error": "Too many requests. Please wait a while and try again.",
+              "code": "rate_limited"}, 429)
+
+
+@api_bp.route("/auth/server-info", methods=["GET"])
+def server_info():
+    """
+    Public facts about this server that the sign-in screen needs.
+
+    GET /api/v1/auth/server-info
+    Response: {"setup_required": bool, "password_reset_available": bool}
+    """
+    return jsonify({
+        "setup_required": get_db().count_users() == 0,
+        "password_reset_available": _mailer().enabled,
+    }), 200
+
+
 @api_bp.route("/auth/login", methods=["POST"])
 def login():
     """
     Authenticate user and return JWT tokens.
 
     POST /api/v1/auth/login
-    Body: {"username": "athlete", "password": "..."}
-    Response: {"access_token": "...", "refresh_token": "...", "user_id": 1}
+    Body: {"username": "athlete", "password": "..."}  (username may be an email)
+    Response: {"access_token": "...", "refresh_token": "...", "user_id": 1,
+               "username": "...", "email": "...", "email_verified": bool,
+               "must_change_password": bool}
+    Errors carry a "code": account_deactivated, email_not_verified or
+    pending_approval (403).
     """
-    data = request.get_json()
+    data = request.get_json(silent=True)
     if not data or "username" not in data or "password" not in data:
         return jsonify({"error": "Missing username or password"}), 400
 
-    username = data["username"]
-    password = data["password"]
-
-    # Get user from database
     db = get_db()
-    user = db.get_user_by_username(username)
-
-    if not user:
+    user = accounts.find_user_by_login(db, str(data["username"]))
+    if not user or not verify_password(str(data["password"]), user["password_hash"]):
         return jsonify({"error": "Invalid credentials"}), 401
-    if not user.get("is_active"):
-        return jsonify({"error": "Account is deactivated"}), 403
-    if not verify_password(password, user["password_hash"]):
-        return jsonify({"error": "Invalid credentials"}), 401
+    block = accounts.login_block(user, _mailer())
+    if block is not None:
+        return jsonify({
+            "error": _BLOCK_MESSAGES[block], "code": block.value,
+        }), 403
 
-    # Update last login
     db.update_last_login(user["id"])
-
-    # Create tokens
-    secret_key = current_app.config["SECRET_KEY"]
-    access_token = create_access_token(user["id"], secret_key)
-    refresh_token = create_refresh_token(user["id"], secret_key)
-
-    return jsonify({
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "user_id": user["id"],
-        "username": user["username"],
-    }), 200
+    return jsonify({**_tokens_for(user), **_account_json(user)}), 200
 
 
 @api_bp.route("/auth/refresh", methods=["POST"])
@@ -146,29 +190,189 @@ def refresh():
     Body: {"refresh_token": "..."}
     Response: {"access_token": "..."}
     """
-    data = request.get_json()
+    data = request.get_json(silent=True)
     if not data or "refresh_token" not in data:
         return jsonify({"error": "Missing refresh token"}), 400
 
-    refresh_token = data["refresh_token"]
     secret_key = current_app.config["SECRET_KEY"]
-
-    # Verify refresh token
-    payload = verify_token(refresh_token, secret_key, "refresh")
+    payload = verify_token(data["refresh_token"], secret_key, "refresh")
     if not payload:
         return jsonify({"error": "Invalid or expired refresh token"}), 401
 
     db = get_db()
     user = db.get_user_by_id(payload["user_id"])
-    if not user:
+    if not user or not token_matches_user(payload, user):
         return jsonify({"error": "Invalid or expired refresh token"}), 401
-    if not user.get("is_active"):
-        return jsonify({"error": "Account is deactivated"}), 403
+    block = accounts.login_block(user, _mailer())
+    if block is not None:
+        return jsonify({
+            "error": _BLOCK_MESSAGES[block], "code": block.value,
+        }), 403
 
-    # Create new access token
-    access_token = create_access_token(payload["user_id"], secret_key)
-
+    access_token = create_access_token(
+        user["id"], secret_key, user.get("token_version", 0)
+    )
     return jsonify({"access_token": access_token}), 200
+
+
+@api_bp.route("/auth/change-password", methods=["POST"])
+@require_auth
+def change_password():
+    """
+    Change the signed-in user's password. Signs out every other session.
+
+    POST /api/v1/auth/change-password
+    Body: {"current_password": "...", "new_password": "..."}
+    Response: {"access_token": "...", "refresh_token": "..."}  (replace stored tokens)
+    """
+    data = request.get_json(silent=True) or {}
+    db = get_db()
+    user = db.get_user_by_id(request.user_id)
+    if not verify_password(str(data.get("current_password", "")), user["password_hash"]):
+        return jsonify({"error": "Your current password isn't right.",
+                        "code": "wrong_password"}), 400
+    new = str(data.get("new_password", ""))
+    error = accounts.password_error(new)
+    if error:
+        return jsonify({"error": error, "code": "invalid_password"}), 400
+    accounts.set_password(db, user["id"], new)
+    return jsonify(_tokens_for(db.get_user_by_id(user["id"]))), 200
+
+
+@api_bp.route("/auth/forgot-password", methods=["POST"])
+def forgot_password():
+    """
+    Email a password reset code, if the account has a verified email.
+    Always answers the same way so it can't be used to find accounts.
+
+    POST /api/v1/auth/forgot-password
+    Body: {"identifier": "username or email"}
+    """
+    if not _mailer().enabled:
+        return jsonify({"error": "Password reset by email isn't available on this "
+                        "server. Ask an administrator to reset your password.",
+                        "code": "reset_unavailable"}), 400
+    if not accounts.email_request_limiter.allow(_client_ip()):
+        body, status = _TOO_MANY
+        return jsonify(body), status
+    data = request.get_json(silent=True) or {}
+    user = accounts.find_user_by_login(get_db(), str(data.get("identifier", "")))
+    if user is not None:
+        accounts.send_password_reset_code(
+            get_db(), _mailer(), current_app.config["SECRET_KEY"], user
+        )
+    return jsonify({"message": "If that account exists and has a verified email "
+                    "address, we've sent it a reset code."}), 200
+
+
+@api_bp.route("/auth/reset-password", methods=["POST"])
+def reset_password():
+    """
+    Set a new password using an emailed reset code.
+
+    POST /api/v1/auth/reset-password
+    Body: {"identifier": "...", "code": "123456", "new_password": "..."}
+    Errors: 400 with code invalid_code, expired_code, too_many_attempts or
+    invalid_password.
+    """
+    data = request.get_json(silent=True) or {}
+    new = str(data.get("new_password", ""))
+    error = accounts.password_error(new)
+    if error:
+        return jsonify({"error": error, "code": "invalid_password"}), 400
+    if not accounts.code_attempt_limiter.allow(_client_ip()):
+        body, status = _TOO_MANY
+        return jsonify(body), status
+    db = get_db()
+    user = accounts.find_user_by_login(db, str(data.get("identifier", "")))
+    result = CodeResult.INVALID
+    if user is not None:
+        result, _row = accounts.check_code(
+            db, current_app.config["SECRET_KEY"], user["id"],
+            PURPOSE_RESET_PASSWORD, str(data.get("code", "")),
+        )
+    if result is not CodeResult.OK:
+        return jsonify({"error": accounts.CODE_RESULT_MESSAGES[result],
+                        "code": _CODE_ERRORS[result]}), 400
+    accounts.set_password(db, user["id"], new)
+    return jsonify({"message": "Password changed. Sign in with your new password."}), 200
+
+
+_CODE_ERRORS = {
+    CodeResult.INVALID: "invalid_code",
+    CodeResult.EXPIRED: "expired_code",
+    CodeResult.LOCKED: "too_many_attempts",
+}
+
+
+@api_bp.route("/account", methods=["GET"])
+@require_auth
+def get_account():
+    """GET /api/v1/account -> username, email, email_verified, must_change_password"""
+    return jsonify(_account_json(get_db().get_user_by_id(request.user_id))), 200
+
+
+@api_bp.route("/account/email", methods=["PUT"])
+@require_auth
+def set_account_email():
+    """
+    Add or change the signed-in user's email address.
+
+    PUT /api/v1/account/email
+    Body: {"email": "..."}
+    Response: {"verification_sent": bool}. When true, confirm with
+    POST /account/email/verify. A user with no email has it saved straight
+    away (unverified); a changed email only replaces the old one once verified.
+    """
+    data = request.get_json(silent=True) or {}
+    email = accounts.normalize_email(str(data.get("email", "")))
+    error = accounts.email_error(email)
+    db = get_db()
+    user = db.get_user_by_id(request.user_id)
+    other = db.get_user_by_email(email) if error is None else None
+    if other is not None and other["id"] != user["id"]:
+        error = "An account with that email address already exists."
+    if error:
+        return jsonify({"error": error, "code": "invalid_email"}), 400
+    if not user.get("email") or not _mailer().enabled:
+        db.set_user_email(user["id"], email, verified=False)
+    if not _mailer().enabled:
+        return jsonify({"verification_sent": False}), 200
+    if not accounts.email_request_limiter.allow(_client_ip()) or not accounts.send_verification_code(
+        db, _mailer(), current_app.config["SECRET_KEY"], user, email
+    ):
+        body, status = _TOO_MANY
+        return jsonify(body), status
+    return jsonify({"verification_sent": True}), 200
+
+
+@api_bp.route("/account/email/verify", methods=["POST"])
+@require_auth
+def verify_account_email():
+    """
+    POST /api/v1/account/email/verify
+    Body: {"code": "123456"}
+    Response: the account (see GET /account).
+    """
+    data = request.get_json(silent=True) or {}
+    if not accounts.code_attempt_limiter.allow(_client_ip()):
+        body, status = _TOO_MANY
+        return jsonify(body), status
+    db = get_db()
+    user = db.get_user_by_id(request.user_id)
+    result, row = accounts.check_code(
+        db, current_app.config["SECRET_KEY"], user["id"],
+        PURPOSE_VERIFY_EMAIL, str(data.get("code", "")),
+    )
+    if result is not CodeResult.OK:
+        return jsonify({"error": accounts.CODE_RESULT_MESSAGES[result],
+                        "code": _CODE_ERRORS[result]}), 400
+    other = db.get_user_by_email(row["email"])
+    if other is not None and other["id"] != user["id"]:
+        return jsonify({"error": "An account with that email address already exists.",
+                        "code": "invalid_email"}), 400
+    user = accounts.complete_email_verification(db, _mailer(), user, row["email"])
+    return jsonify(_account_json(user)), 200
 
 
 @api_bp.route("/auth/logout", methods=["POST"])
