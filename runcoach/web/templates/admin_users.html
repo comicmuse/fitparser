@@ -7,12 +7,52 @@
   <a href="{{ url_for('main.admin_settings') }}" style="font-size:0.9rem;">⚙ Settings</a>
 </div>
 
+{% set pending_users = users | selectattr("approval_status", "equalto", "pending") | list %}
+{% if pending_users %}
+<div class="card" id="pending-users" style="margin-bottom:1.5rem;">
+  <h2>Waiting for approval ({{ pending_users | length }})</h2>
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th>Username</th><th>Email</th><th class="hide-mobile">Registered</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for u in pending_users %}
+        <tr>
+          <td>{{ u.username }}</td>
+          <td style="font-size:0.85rem;">
+            {{ u.email or '—' }}
+            {% if u.email and not u.email_verified_at %}<span class="badge badge-yellow">not verified</span>{% endif %}
+          </td>
+          <td class="hide-mobile" style="font-size:0.82rem;color:var(--fg-muted);">{{ u.created_at[:10] if u.created_at else '—' }}</td>
+          <td>
+            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+              <form method="POST" action="{{ url_for('main.admin_approve_user', uid=u.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-sm" style="color:var(--green);">Approve</button>
+              </form>
+              <form method="POST" action="{{ url_for('main.admin_reject_user', uid=u.id) }}"
+                    onsubmit="return confirm('Reject this account? It will be deleted.');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-sm" style="color:var(--red);">Reject</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
 <div class="card">
   <div class="table-scroll">
     <table>
       <thead>
         <tr>
           <th>Username</th>
+          <th class="hide-mobile">Email</th>
           <th>Role</th>
           <th>Status</th>
           <th class="hide-mobile">Created</th>
@@ -22,11 +62,19 @@
         </tr>
       </thead>
       <tbody>
-        {% for u in users %}
+        {% for u in users if u.approval_status != "pending" %}
         <tr {% if not u.is_active %}style="opacity:0.55"{% endif %}>
           <td>
             {{ u.username }}
             {% if u.id == current_user_id %}<span style="font-size:0.75rem;color:var(--fg-muted);"> (you)</span>{% endif %}
+          </td>
+          <td class="hide-mobile" style="font-size:0.82rem;">
+            {% if u.email %}
+              {{ u.email }}
+              {% if not u.email_verified_at %}<span class="badge badge-yellow">not verified</span>{% endif %}
+            {% else %}
+              <span style="color:var(--fg-muted);">—</span>
+            {% endif %}
           </td>
           <td>
             {% if u.is_admin %}
@@ -90,6 +138,20 @@
                   <form method="POST" action="{{ url_for('main.admin_demote_user', uid=u.id) }}">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button class="btn btn-sm">Remove admin</button>
+                  </form>
+                {% endif %}
+
+                {# Temporary password #}
+                <form method="POST" action="{{ url_for('main.admin_temporary_password', uid=u.id) }}"
+                      onsubmit="return confirm('Give this user a temporary password? Their current password stops working and they are signed out everywhere.');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-sm">Temp password</button>
+                </form>
+
+                {% if u.email and not u.email_verified_at %}
+                  <form method="POST" action="{{ url_for('main.admin_verify_email', uid=u.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="btn btn-sm" title="Mark this email address as verified">Verify email</button>
                   </form>
                 {% endif %}
 

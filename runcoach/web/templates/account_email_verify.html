@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Verify email — RunCoach{% endblock %}
+{% block head %}{% include "_account_styles.html" %}{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:1.5rem;">Verify your email address</h1>
+<div class="card" style="max-width:560px;">
+  <p class="account-help">We've sent a 6-digit code to <strong>{{ email }}</strong>. It expires in 15 minutes.</p>
+  <form method="post" action="{{ url_for('main.account_email_verify') }}" class="account-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label for="code">Verification code</label>
+    <input type="text" id="code" name="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" autofocus>
+    <button type="submit" class="btn btn-primary">Verify</button>
+  </form>
+  <form method="post" action="{{ url_for('main.account_email_resend') }}" style="margin-top:1rem;font-size:0.9rem;color:var(--fg-muted);">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    Didn't get it? Check your spam folder, <button type="submit" class="link-button">send a new code</button>,
+    or <a href="{{ url_for('main.account_email') }}">use a different address</a>.
+    <a href="{{ url_for('main.account') }}" style="display:block;margin-top:0.5rem;">Do this later</a>
+  </form>
+</div>
+{% endblock %}

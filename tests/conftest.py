@@ -20,14 +20,66 @@ def sample_yaml_file():
     return Path("data/activities/2026/01/20260129_day_25_-_testing/20260129_day_25_-_testing.yaml")
 
 
+ADMIN_USERNAME = "athlete"
+ADMIN_PASSWORD = "test-password"
+ADMIN_EMAIL = "athlete@example.com"
+
+
+def seed_admin(
+    db: RunCoachDB,
+    username: str = ADMIN_USERNAME,
+    password: str = ADMIN_PASSWORD,
+    email: str | None = ADMIN_EMAIL,
+) -> int:
+    """Create the first admin, as /setup would, with a verified email.
+    Production no longer creates a default user, so tests that need one call
+    this. Returns the user ID."""
+    from runcoach.auth import hash_password
+    user_id = db.ensure_default_user(username, hash_password(password))
+    if email:
+        db.set_user_email(user_id, email, verified=True)
+    return user_id
+
+
+class FakeMailer:
+    """Stands in for runcoach.mailer.Mailer and records what would be sent."""
+
+    def __init__(self, enabled: bool = True):
+        self.enabled = enabled
+        self.sent: list[dict] = []
+
+    def send(self, to: str, subject: str, body: str) -> None:
+        if self.enabled:
+            self.sent.append({"to": to, "subject": subject, "body": body})
+
+    def last_code(self, to: str | None = None) -> str:
+        """The 6-digit code in the most recent message (to ``to``, if given)."""
+        import re
+        for msg in reversed(self.sent):
+            if to is None or msg["to"] == to:
+                m = re.search(r"\b(\d{6})\b", msg["body"])
+                if m:
+                    return m.group(1)
+        raise AssertionError("no code sent")
+
+
+@pytest.fixture(autouse=True)
+def _reset_account_rate_limits():
+    """The per-IP limiters are module-level; start each test with them empty."""
+    from runcoach import accounts
+    accounts.email_request_limiter.reset()
+    accounts.code_attempt_limiter.reset()
+    accounts.login_failure_ip_limiter.reset()
+    accounts.login_failure_account_limiter.reset()
+    yield
+
+
 @pytest.fixture
 def temp_db(tmp_path):
     """Create a temporary database for testing."""
     db_path = tmp_path / "test.db"
     db = RunCoachDB(db_path)
-    # Ensure a default user exists (mirrors production setup)
-    from runcoach.auth import hash_password
-    db.ensure_default_user("athlete", hash_password("test-password"))
+    seed_admin(db)
     return db
 
 

@@ -439,8 +439,6 @@ jobs:
           python -m playwright install-deps chromium
 
       - name: Run E2E tests
-        env:
-          RUNCOACH_PASSWORD: "testpassword123"
         run: |
           pytest tests/e2e/ -m e2e --no-cov -v --tb=short --tracing=retain-on-failure
 

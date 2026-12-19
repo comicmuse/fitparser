@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Account — RunCoach{% endblock %}
+{% block head %}{% include "_account_styles.html" %}{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:1.5rem;">Account</h1>
+
+<div class="card" style="max-width:560px;">
+  <h2>Sign-in details</h2>
+  <div class="account-row">
+    <div><div class="label">Username</div>{{ user.username }}</div>
+    <a href="{{ url_for('main.athlete_profile') }}" style="font-size:0.9rem;">Change on Athlete Profile</a>
+  </div>
+  <div class="account-row">
+    <div>
+      <div class="label">Email</div>
+      {% if user.email %}
+        {{ user.email }}
+        {% if user.email_verified_at %}
+          <span class="badge badge-green">verified</span>
+        {% else %}
+          <span class="badge badge-yellow">not verified</span>
+        {% endif %}
+      {% else %}
+        <span style="color:var(--fg-muted);">none</span>
+      {% endif %}
+      {% if pending_email %}
+        <div style="font-size:0.85rem;color:var(--fg-muted);margin-top:0.25rem;">
+          Changing to {{ pending_email }} —
+          <a href="{{ url_for('main.account_email_verify') }}">enter the code</a>
+        </div>
+      {% endif %}
+    </div>
+    <div style="display:flex;gap:0.75rem;align-items:center;font-size:0.9rem;">
+      {% if mail_enabled and user.email and not user.email_verified_at and not pending_email %}
+        <form method="post" action="{{ url_for('main.account_email_resend') }}" style="margin:0;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="link-button">Verify</button>
+        </form>
+      {% endif %}
+      <a href="{{ url_for('main.account_email') }}">Change</a>
+    </div>
+  </div>
+  {% if mail_enabled and user.email and not user.email_verified_at %}
+    <p class="account-help" style="margin-top:0.5rem;margin-bottom:0;">
+      Verify your email address so you can reset your password if you forget it.
+    </p>
+  {% endif %}
+  <div class="account-row">
+    <div><div class="label">Password</div>••••••••</div>
+    <a href="{{ url_for('main.account_password') }}" style="font-size:0.9rem;">Change password</a>
+  </div>
+</div>
+{% endblock %}

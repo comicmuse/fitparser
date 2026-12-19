@@ -156,6 +156,23 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     call_count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, date)
 );
+
+-- One-time codes sent by email (email verification, password reset).
+-- Only a keyed hash of the code is stored.
+CREATE TABLE IF NOT EXISTS email_codes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    purpose     TEXT NOT NULL,          -- 'verify_email' or 'reset_password'
+    code_hash   TEXT NOT NULL,
+    email       TEXT NOT NULL,          -- address the code was sent to
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT NOT NULL,
+    attempts    INTEGER NOT NULL DEFAULT 0,  -- wrong guesses
+    consumed_at TEXT,                   -- set when used or superseded
+    requester   TEXT                    -- keyed hash of the requesting client
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_codes_user ON email_codes(user_id, purpose);
 """
 
 
@@ -196,6 +213,34 @@ class RunCoachDB:
             _add_column_if_missing(
                 conn, "run_chat", "status", "TEXT NOT NULL DEFAULT 'ok'"
             )
+            # Accounts (issue #86). Emails are stored lower-cased.
+            _add_column_if_missing(conn, "users", "email", "TEXT")
+            _add_column_if_missing(conn, "users", "email_verified_at", "TEXT")
+            # 'approved' or 'pending' (waiting for an admin). Existing users
+            # are approved.
+            _add_column_if_missing(
+                conn, "users", "approval_status", "TEXT NOT NULL DEFAULT 'approved'"
+            )
+            _add_column_if_missing(
+                conn, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0"
+            )
+            # Bumped on every password change; web sessions and JWTs carry it,
+            # so a change or reset signs the user out everywhere else.
+            _add_column_if_missing(
+                conn, "users", "token_version", "INTEGER NOT NULL DEFAULT 0"
+            )
+            _add_column_if_missing(conn, "email_codes", "requester", "TEXT")
+            # Only verified addresses are unique: an unverified claim must not
+            # stop the address's owner from using it (verifying it clears any
+            # other account's unverified claim).
+            conn.execute("DROP INDEX IF EXISTS idx_users_email")
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_verified_email "
+                "ON users(email) WHERE email IS NOT NULL AND email_verified_at IS NOT NULL"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_users_email_lookup ON users(email)"
+            )
             # Seed site_settings with defaults
             conn.execute(
                 "INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)",
@@ -204,6 +249,10 @@ class RunCoachDB:
             conn.execute(
                 "INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)",
                 ("llm_daily_limit_default", "10"),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)",
+                ("registration_auto_approve", "0"),
             )
             # Always ensure the first-ever user is an admin (idempotent).
             conn.execute(
@@ -241,6 +290,10 @@ class RunCoachDB:
                 "INSERT OR REPLACE INTO site_settings (key, value) VALUES (?, ?)",
                 (key, value),
             )
+
+    def delete_site_setting(self, key: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM site_settings WHERE key = ?", (key,))
 
     # ------ llm_usage ------
 
@@ -855,17 +908,179 @@ class RunCoachDB:
             conn.execute("DELETE FROM runs WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM planned_workouts WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM sync_log WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM email_codes WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
-    def create_user(self, username: str, password_hash: str) -> int:
-        """Create a new user."""
+    def create_user(
+        self,
+        username: str,
+        password_hash: str,
+        email: str | None = None,
+        approval_status: str = "approved",
+    ) -> int:
+        """Create a new user. ``email`` should already be normalised."""
         now = _now_iso()
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
-                (username, password_hash, now),
+                """INSERT INTO users (username, password_hash, created_at, email, approval_status)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (username, password_hash, now, email, approval_status),
             )
             return cur.lastrowid
+
+    def count_users(self) -> int:
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+    def get_users_by_email(self, email: str) -> list[dict]:
+        """Users with this (normalised, lower-case) email, the verified holder
+        (there is at most one) first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM users WHERE email = ?
+                   ORDER BY email_verified_at IS NULL, id""",
+                (email,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_user_by_verified_email(self, email: str) -> Optional[dict]:
+        """The user whose verified email this is, if any."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE email = ? AND email_verified_at IS NOT NULL",
+                (email,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_admin_users(self) -> list[dict]:
+        """Active, approved admins."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM users WHERE is_admin = 1 AND is_active = 1
+                   AND approval_status = 'approved' ORDER BY id"""
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_user_email(self, user_id: int, email: str | None, verified: bool) -> None:
+        """Set a user's email. Verifying an address takes it from any other
+        account that claimed it without verifying it."""
+        with self._connect() as conn:
+            if verified and email:
+                conn.execute(
+                    """UPDATE users SET email = NULL
+                       WHERE email = ? AND id != ? AND email_verified_at IS NULL""",
+                    (email, user_id),
+                )
+            conn.execute(
+                "UPDATE users SET email = ?, email_verified_at = ? WHERE id = ?",
+                (email, _now_iso() if verified else None, user_id),
+            )
+
+    def set_user_approval_status(self, user_id: int, status: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET approval_status = ? WHERE id = ?",
+                (status, user_id),
+            )
+
+    def set_user_password(
+        self, user_id: int, password_hash: str, must_change: bool = False
+    ) -> int:
+        """Set a new password hash and bump token_version (signing the user out
+        of every existing session). Returns the new token_version."""
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE users SET password_hash = ?, must_change_password = ?,
+                   token_version = token_version + 1 WHERE id = ?""",
+                (password_hash, 1 if must_change else 0, user_id),
+            )
+            row = conn.execute(
+                "SELECT token_version FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+        return row[0] if row else 0
+
+    # ------ email_codes ------
+
+    def create_email_code(
+        self, user_id: int, purpose: str, code_hash: str, email: str, expires_at: str,
+        requester: str | None = None,
+    ) -> int:
+        """Store a new code, superseding any unused code for the same purpose."""
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE email_codes SET consumed_at = ?
+                   WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL""",
+                (now, user_id, purpose),
+            )
+            cur = conn.execute(
+                """INSERT INTO email_codes
+                   (user_id, purpose, code_hash, email, created_at, expires_at, requester)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, purpose, code_hash, email, now, expires_at, requester),
+            )
+            return cur.lastrowid
+
+    def get_active_email_code(self, user_id: int, purpose: str) -> Optional[dict]:
+        """The newest unused code for this user and purpose (may be expired)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM email_codes
+                   WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
+                   ORDER BY id DESC LIMIT 1""",
+                (user_id, purpose),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def count_email_codes_since(
+        self, user_id: int, purpose: str, since_iso: str, requester: str | None = None
+    ) -> int:
+        """Codes issued since ``since_iso``; only those for ``requester`` if given."""
+        sql = """SELECT COUNT(*) FROM email_codes
+                 WHERE user_id = ? AND purpose = ? AND created_at >= ?"""
+        params: list = [user_id, purpose, since_iso]
+        if requester is not None:
+            sql += " AND requester = ?"
+            params.append(requester)
+        with self._connect() as conn:
+            return conn.execute(sql, params).fetchone()[0]
+
+    def count_email_code_failures_since(
+        self, user_id: int, purpose: str, since_iso: str
+    ) -> int:
+        """Wrong guesses at this user's codes issued since ``since_iso``."""
+        with self._connect() as conn:
+            return conn.execute(
+                """SELECT COALESCE(SUM(attempts), 0) FROM email_codes
+                   WHERE user_id = ? AND purpose = ? AND created_at >= ?""",
+                (user_id, purpose, since_iso),
+            ).fetchone()[0]
+
+    def reserve_email_code_attempt(self, code_id: int, max_attempts: int) -> int | None:
+        """Atomically count a guess against an unused code. Returns the new
+        attempt count, or None if the code is used up or out of attempts."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                """UPDATE email_codes SET attempts = attempts + 1
+                   WHERE id = ? AND consumed_at IS NULL AND attempts < ?""",
+                (code_id, max_attempts),
+            )
+            if cur.rowcount != 1:
+                return None
+            return conn.execute(
+                "SELECT attempts FROM email_codes WHERE id = ?", (code_id,)
+            ).fetchone()[0]
+
+    def consume_email_code(self, code_id: int) -> bool:
+        """Use a code after a correct guess: gives back the attempt reserved
+        for it. False if it had already been used (a concurrent request)."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                """UPDATE email_codes SET consumed_at = ?, attempts = attempts - 1
+                   WHERE id = ? AND consumed_at IS NULL""",
+                (_now_iso(), code_id),
+            )
+            return cur.rowcount == 1
 
     def update_last_login(self, user_id: int) -> None:
         """Update user's last login timestamp."""

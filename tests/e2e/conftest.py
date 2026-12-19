@@ -16,7 +16,9 @@ SAMPLE_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 SAMPLE_FIT_NAME = "20260129_day_25_-_testing.fit"
 SAMPLE_YAML_NAME = "20260129_day_25_-_testing.yaml"
 
+E2E_USERNAME = "athlete"
 E2E_PASSWORD = "testpassword123"
+E2E_EMAIL = "athlete@example.com"
 
 # Relative paths as stored in the DB (relative to data_dir)
 _ACT_REL = "activities/2026/01/20260129_day_25_-_testing"
@@ -69,27 +71,9 @@ def e2e_data_dir(tmp_path_factory):
     return data_dir
 
 
-@pytest.fixture(scope="session")
-def flask_server(e2e_data_dir, mock_ollama, e2e_ollama_model):
-    """Start a live Flask server in a daemon thread. Yields base URL."""
-    from runcoach.config import Config
-    from runcoach.web import create_app
-
+def _start_server(app) -> str:
+    """Serve ``app`` from a daemon thread and return its base URL."""
     port = _free_port()
-
-    # RUNCOACH_PASSWORD is read during create_app → _ensure_default_user
-    os.environ["RUNCOACH_PASSWORD"] = E2E_PASSWORD
-
-    config = Config(
-        ollama_base_url=mock_ollama,
-        ollama_model=e2e_ollama_model,
-        data_dir=e2e_data_dir,
-        timezone="Europe/London",
-        secret_key="e2e-test-secret-key",
-        sync_interval_hours=0,
-        llm_auto_analyse=False,
-    )
-    app = create_app(config)
 
     def _run():
         app.run(host="127.0.0.1", port=port, threaded=True, use_reloader=False)
@@ -103,8 +87,56 @@ def flask_server(e2e_data_dir, mock_ollama, e2e_ollama_model):
             break
         except OSError:
             time.sleep(0.2)
+    return base_url
 
-    yield base_url
+
+def _make_app(data_dir, ollama_url="", ollama_model="llama3.2"):
+    from runcoach.config import Config
+    from runcoach.web import create_app
+    from tests.conftest import FakeMailer
+
+    config = Config(
+        ollama_base_url=ollama_url,
+        ollama_model=ollama_model,
+        data_dir=data_dir,
+        timezone="Europe/London",
+        secret_key="e2e-test-secret-key",
+        sync_interval_hours=0,
+        llm_auto_analyse=False,
+    )
+    app = create_app(config)
+    # Records verification/reset emails so tests can read the codes.
+    app.config["mailer"] = FakeMailer(enabled=True)
+    return app
+
+
+_APPS: dict[str, object] = {}
+
+
+@pytest.fixture(scope="session")
+def flask_server(e2e_data_dir, mock_ollama, e2e_ollama_model):
+    """Start a live Flask server in a daemon thread, with the admin user
+    "athlete" already set up. Yields base URL."""
+    from tests.conftest import seed_admin
+
+    app = _make_app(e2e_data_dir, mock_ollama, e2e_ollama_model)
+    seed_admin(app.config["db"], E2E_USERNAME, E2E_PASSWORD, E2E_EMAIL)
+    _APPS["main"] = app
+    yield _start_server(app)
+
+
+@pytest.fixture(scope="session")
+def e2e_app(flask_server):
+    """The Flask app behind ``flask_server`` (for its db and fake mailer)."""
+    return _APPS["main"]
+
+
+@pytest.fixture(scope="session")
+def fresh_server(tmp_path_factory):
+    """A second server with no users yet, for first-run setup. Yields
+    (base_url, app)."""
+    app = _make_app(tmp_path_factory.mktemp("e2e_fresh"))
+    yield _start_server(app), app
 
 
 @pytest.fixture(scope="session")
@@ -138,7 +170,6 @@ def server_url(flask_server):
     return flask_server
 
 
-E2E_USERNAME = "athlete"
 REGULAR_USERNAME = "e2e_regular"
 REGULAR_PASSWORD = "regularpass123"
 
@@ -162,7 +193,8 @@ def regular_user(flask_server, e2e_data_dir):
 
     db = RunCoachDB(e2e_data_dir / "runcoach.db")
     if not db.get_user_by_username(REGULAR_USERNAME):
-        db.create_user(REGULAR_USERNAME, hash_password(REGULAR_PASSWORD))
+        db.create_user(REGULAR_USERNAME, hash_password(REGULAR_PASSWORD),
+                       email="regular@example.com")
     return {"username": REGULAR_USERNAME, "password": REGULAR_PASSWORD}
 
 
@@ -188,7 +220,7 @@ def deactivation_victim(flask_server, e2e_data_dir):
     password = "victimpass123"
     existing = db.get_user_by_username(username)
     if not existing:
-        db.create_user(username, hash_password(password))
+        db.create_user(username, hash_password(password), email=f"{username}@example.com")
     else:
         db.set_user_active(existing["id"], True)
     return {"username": username, "password": password}
@@ -206,5 +238,5 @@ def deletion_victim(flask_server, e2e_data_dir):
     existing = db.get_user_by_username(username)
     if existing:
         db.delete_user(existing["id"])
-    db.create_user(username, hash_password(password))
+    db.create_user(username, hash_password(password), email=f"{username}@example.com")
     return {"username": username, "password": password}

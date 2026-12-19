@@ -29,6 +29,7 @@ Phase 1 of the RunCoach Android app implementation is complete! We've successful
   ```
   - Default user "athlete" created on first run
   - Password from env var `RUNCOACH_PASSWORD` (default: runcoach123)
+  - _Superseded by issue #86: there is no default user or `RUNCOACH_PASSWORD` any more; the first admin is created on the one-time `/setup` page._
 
 - **UnifiedPush Subscriptions Table**:
   ```sql
@@ -87,7 +88,7 @@ Phase 1 of the RunCoach Android app implementation is complete! We've successful
   ```bash
   # JWT Authentication
   JWT_SECRET_KEY=<generate-with-secrets.token_hex(32)>
-  RUNCOACH_PASSWORD=runcoach123
+  RUNCOACH_PASSWORD=runcoach123   # removed in issue #86
 
   # Push Notifications
   NTFY_SERVER=https://ntfy.sh

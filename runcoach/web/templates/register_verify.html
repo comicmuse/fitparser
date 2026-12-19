@@ -1,0 +1,16 @@
+{% extends "auth_base.html" %}
+{% block title %}Verify your email{% endblock %}
+{% block subtitle %}Verify your email address{% endblock %}
+{% block content %}
+    <p class="help">We've sent a 6-digit code to <strong>{{ email }}</strong>. Enter it below to finish creating your account.</p>
+    <form method="post" action="{{ url_for('main.register_verify') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="code">Verification code</label>
+      <input type="text" id="code" name="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" autofocus>
+      <button type="submit">Verify</button>
+    </form>
+    <form method="post" action="{{ url_for('main.register_resend') }}" class="secondary-form links">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      Didn't get it? Check your spam folder, or <button type="submit" class="link-button">send a new code</button>.
+    </form>
+{% endblock %}

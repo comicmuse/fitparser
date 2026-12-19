@@ -1,0 +1,10 @@
+{% extends "auth_base.html" %}
+{% block title %}Waiting for approval{% endblock %}
+{% block subtitle %}Account created{% endblock %}
+{% block content %}
+    <p class="help">Thanks for signing up. An administrator needs to approve your account before you can sign in.</p>
+    {% if mail_enabled %}
+      <p class="help">We'll email you when it's been approved.</p>
+    {% endif %}
+    <div class="links"><a href="{{ url_for('main.login') }}">Back to sign in</a></div>
+{% endblock %}

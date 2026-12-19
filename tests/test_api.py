@@ -6,6 +6,7 @@ import pytest
 from unittest.mock import patch, ANY
 
 from runcoach.web import create_app
+from tests.conftest import FakeMailer, seed_admin
 from runcoach.config import Config
 from runcoach.auth import hash_password, create_access_token
 
@@ -21,6 +22,8 @@ def app(tmp_path):
         sync_interval_hours=0,
     )
     app = create_app(config)
+    seed_admin(app.config["db"])
+    app.config["mailer"] = FakeMailer(enabled=False)
     app.config["TESTING"] = True
     app.config["WTF_CSRF_ENABLED"] = False
     yield app
